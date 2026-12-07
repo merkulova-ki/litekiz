@@ -146,7 +146,7 @@ def run_reconciliation(session: Session, account_id: int) -> dict:
             introduced - on_stock,
             (introduced - on_stock) * product.cost_price,
             f"В обороте {introduced} кодов, на складах {on_stock} шт. "
-            "Вероятна продажа без вывода из оборота — это нарушение.",
+            "Вероятно, товар продан, а код не выведен из оборота.",
         )
 
         add(

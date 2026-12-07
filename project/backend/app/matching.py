@@ -1,4 +1,4 @@
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from .models import PlatformItem, Product
 
@@ -71,7 +71,7 @@ def _find_existing_product(session: Session, account_id: int, key: str, key_name
         select(PlatformItem).where(
             PlatformItem.account_id == account_id,
             PlatformItem.product_id.is_not(None),
-            field == key,
+            func.lower(func.trim(field)) == key,
         )
     ).first()
     if matched is None:

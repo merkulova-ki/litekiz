@@ -1,5 +1,5 @@
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlmodel import Session, delete, select
 
@@ -239,7 +239,7 @@ def _seed_credentials(session: Session, account_id: int) -> None:
         (CredentialKind.ozon, "Ozon · Seller API", "d1f4c0de-0000-4a1b-9c2d-demoozonkey", 90),
         (CredentialKind.gismt, "ГИС МТ · песочница", "demo-gismt-sandbox-token", 1),
     ]
-    today = datetime.utcnow().date()
+    today = date.today()
     for kind, label, secret, days in demo_keys:
         session.add(
             Credential(
