@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from .state import WB_WAREHOUSES, MarketState
 
 WB_PREFIXES = ("/content/", "/api/v1/warehouse_remains", "/api/analytics/")
+SEARCH_LIMIT = 10_000
 
 
 def iso(moment: datetime) -> str:
@@ -251,10 +252,17 @@ def create_app(
         check_gismt(authorization)
         pagination = body.get("pagination") or {}
         per_page = min(int(pagination.get("perPage") or 1000), 1000)
-        groups = set((body.get("filter") or {}).get("productGroups") or [])
-        version = f"{len(market().codes)}-{market().advanced}"
+        flt = body.get("filter") or {}
+        groups = set(flt.get("productGroups") or [])
+        gtins = flt.get("gtins") or []
+        if len(gtins) > 1000:
+            raise HTTPException(400, "gtins: not more than 1000")
+        version = f"{len(market().codes)}-{market().advanced}-{','.join(gtins)}"
         if ordered.get("version") != version:
-            codes = sorted(market().codes.values(), key=lambda c: (c.emitted, c.cis))
+            wanted = set(gtins)
+            codes = sorted(
+                (c for c in market().codes.values() if not wanted or c.gtin in wanted), key=lambda c: (c.emitted, c.cis)
+            )
             ordered.update(version=version, codes=codes, keys=[(c.emitted, c.cis) for c in codes])
         codes, start = ordered["codes"], 0
         if pagination.get("lastEmissionDate"):
@@ -262,6 +270,7 @@ def create_app(
             start = bisect.bisect_right(ordered["keys"], key)
         if groups and "lp" not in groups:
             codes = []
+        codes = codes[:SEARCH_LIMIT]
         page = codes[start : start + per_page]
         result = [
             {

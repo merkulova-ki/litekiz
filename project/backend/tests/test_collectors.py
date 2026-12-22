@@ -353,3 +353,52 @@ def test_create_account(client):
     assert created.status_code == 201
     assert created.json()["name"] == "ИП Новый"
     assert client.post("/api/accounts", json={"name": " "}).status_code == 400
+
+
+def test_gtin_batches_follow_known_volumes():
+    from app.collectors.gismt import pack
+
+    gtins = [f"0460000000{n:04d}" for n in range(5)]
+    assert pack(gtins, {}) == [gtins]
+    known = {gtins[0]: 7_000, gtins[1]: 2_000, gtins[2]: 9_500}
+    assert pack(gtins, known) == [[gtins[0]], [gtins[1]], [gtins[2]], gtins[3:]]
+    assert len(pack([f"{n:014d}" for n in range(2500)], {})) == 32
+
+
+def gismt_ready(session, account, emulator):
+    ids = add_credentials(session, account.id)
+    auth = GisMtAuth(ApiClient("gismt", EMULATOR, {}, client=emulator))
+    uuid, data = auth.get_key()
+    cred = session.get(Credential, ids[CredentialKind.gismt])
+    import base64
+
+    cred.token_encrypted = encrypt(auth.sign_in(uuid, base64.b64encode(data.encode()).decode()))
+    cred.token_expires_at = datetime.utcnow() + timedelta(hours=10)
+    session.add(cred)
+    session.commit()
+
+
+def test_gismt_batch_is_split_when_search_limit_is_reached(session, account):
+    market = MarketState(models=45, seed=3, stock_range=(190, 200))
+    emulator = TestClient(create_app(market))
+    gismt_ready(session, account, emulator)
+
+    result = collector(session, account.id, emulator).run(["wb", "ozon", "gismt"])
+
+    stats = result["gismt"]
+    assert stats["status"] == "ok"
+    assert stats["limit_reached"] == 0
+    assert stats["batches"] > 2
+    assert stats["codes"]["created"] == len(market.codes)
+
+
+def test_gtin_over_search_limit_is_reported(session, account):
+    market = MarketState(models=1, seed=5, stock_range=(10_100, 10_200))
+    emulator = TestClient(create_app(market))
+    gismt_ready(session, account, emulator)
+
+    result = collector(session, account.id, emulator).run(["wb", "ozon", "gismt"])
+
+    stats = result["gismt"]
+    assert stats["limit_reached"] == 2
+    assert stats["codes"]["created"] == 20_000

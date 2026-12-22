@@ -58,11 +58,13 @@ def test_profi_tariff_volume(session, account):
     )
     assert found == sorted((r["gtin"], r["type"], r["qty"], r["amount"]) for r in expected["rows"])
     assert result["products_checked"] == expected["products"]
+    assert first["gismt"]["limit_reached"] == second["gismt"]["limit_reached"] == 0
     print(
         f"\nкодов: {len(market.codes)}, в обороте: {introduced}, товаров: {result['products_checked']}, "
         f"расхождений: {result['discrepancies_found']}, сумма: {result['total_amount']} руб., "
         f"сбор 1: {sum(r['duration_ms'] for r in first.values())} мс, "
         f"сбор 2: {sum(r['duration_ms'] for r in second.values())} мс, "
-        f"сверка: {result['duration_ms']} мс, весь цикл: {elapsed:.1f} с"
+        f"сверка: {result['duration_ms']} мс, весь цикл: {elapsed:.1f} с, "
+        f"пачек GTIN в ГИС МТ: {first['gismt']['batches']} и {second['gismt']['batches']}"
     )
     assert result["duration_ms"] < 60_000

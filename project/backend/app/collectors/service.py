@@ -3,11 +3,12 @@ from datetime import datetime, timedelta
 from typing import Callable, Optional
 
 import httpx
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from ..config import Settings, get_settings
 from ..crypto import decrypt
-from ..models import Credential, CredentialKind, Platform, PlatformItem, SyncRun
+from ..matching import item_gtins
+from ..models import Cis, Credential, CredentialKind, Platform, PlatformItem, Product, ProductGtin, SyncRun
 from .gismt import GisMtCollector
 from .http import ApiClient, ApiError
 from .ozon import OzonCollector
@@ -166,8 +167,26 @@ class Collector:
         token = gismt_token(self.credential(CredentialKind.gismt), now)
         api = self.api("gismt", self.settings.gismt_url, {"Authorization": f"Bearer {token}"})
         collector = GisMtCollector(api, self.settings.gismt_product_groups_list)
-        codes = collector.codes()
+        codes = collector.codes(self.known_gtins(), self.codes_per_gtin())
         stats = {"codes": save_codes(self.session, self.account_id, codes, now)}
+        stats["batches"] = collector.batches
+        stats["limit_reached"] = len(collector.limited)
         stats["requests"] = api.requests
         stats["retries"] = api.retries
         return stats
+
+    def known_gtins(self) -> list[str]:
+        gtins: set[str] = set()
+        for item in self.session.exec(select(PlatformItem).where(PlatformItem.account_id == self.account_id)).all():
+            gtins.update(item_gtins(item))
+        gtins.update(
+            g for g in self.session.exec(select(Product.gtin).where(Product.account_id == self.account_id)).all() if g
+        )
+        gtins.update(self.session.exec(select(ProductGtin.gtin).where(ProductGtin.account_id == self.account_id)).all())
+        return sorted(gtins)
+
+    def codes_per_gtin(self) -> dict[str, int]:
+        rows = self.session.exec(
+            select(Cis.gtin, func.count()).where(Cis.account_id == self.account_id).group_by(Cis.gtin)
+        ).all()
+        return {gtin: count for gtin, count in rows}
