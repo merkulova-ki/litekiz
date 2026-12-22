@@ -14,6 +14,7 @@ from app.models import (
     OrderRow,
     PlatformItem,
     Product,
+    ProductGtin,
     StockSnapshot,
     SyncRun,
 )
@@ -35,7 +36,7 @@ def test_demo_matches_numbers_from_guide(session):
     assert matched["created"] == 14
     assert matched["left_unmatched"] == 4
     assert reconciled["products_checked"] == 14
-    assert reconciled["discrepancies_found"] == 26
+    assert reconciled["discrepancies_found"] == 22
 
 
 def test_demo_covers_all_discrepancy_types(session):
@@ -80,5 +81,5 @@ def test_reset_clears_everything(session):
 
     demo.reset(session)
 
-    for model in (Account, Credential, Product, PlatformItem, StockSnapshot, OrderRow, Cis, Discrepancy, SyncRun):
+    for model in (Account, Credential, Product, ProductGtin, PlatformItem, StockSnapshot, OrderRow, Cis, Discrepancy, SyncRun):
         assert session.exec(select(model)).all() == []

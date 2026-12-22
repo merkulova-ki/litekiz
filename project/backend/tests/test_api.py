@@ -28,7 +28,7 @@ def test_summary_of_empty_base(client):
 
 def test_demo_seed_via_api(seeded):
     assert seeded["match"]["created"] == 14
-    assert seeded["reconcile"]["discrepancies_found"] == 26
+    assert seeded["reconcile"]["discrepancies_found"] == 22
 
 
 def test_summary_after_seed(client, seeded):
@@ -38,10 +38,10 @@ def test_summary_after_seed(client, seeded):
     assert data["account"]["inn"] == "770912345678"
     assert data["products_total"] == 14
     assert data["items_unmatched"] == 4
-    assert data["discrepancies_open"] == 26
+    assert data["discrepancies_open"] == 22
     assert data["as_of"] is not None
     assert len(data["by_type"]) == 4
-    assert sum(t["count"] for t in data["by_type"]) == 26
+    assert sum(t["count"] for t in data["by_type"]) == 22
     assert data["amount_at_risk"] == pytest.approx(sum(t["amount"] for t in data["by_type"]))
     credentials = data["credentials_expiring"]
     days = [c["days_left"] for c in credentials]
@@ -74,7 +74,7 @@ def test_discrepancies_sorted_by_amount(client, seeded):
     rows = client.get("/api/reconciliation/discrepancies", params={"account_id": seeded["account_id"]}).json()
 
     amounts = [r["amount"] for r in rows]
-    assert len(rows) == 26
+    assert len(rows) == 22
     assert amounts == sorted(amounts, reverse=True)
     assert all(r["type_title"] and r["product_name"] != "—" for r in rows)
 
@@ -111,7 +111,7 @@ def test_status_change_and_rerun(client, seeded):
     kept = client.get("/api/reconciliation/discrepancies", params=params).json()
     assert [r["id"] for r in kept] == [target["id"]]
     total = client.get("/api/reconciliation/discrepancies", params={"account_id": account_id}).json()
-    assert len(total) == 26
+    assert len(total) == 22
 
 
 def test_resolved_is_not_open(client, seeded):
@@ -121,7 +121,7 @@ def test_resolved_is_not_open(client, seeded):
     client.patch(f"/api/reconciliation/discrepancies/{rows[0]['id']}", json={"status": "resolved"})
 
     summary = client.get("/api/dashboard/summary", params={"account_id": account_id}).json()
-    assert summary["discrepancies_open"] == 25
+    assert summary["discrepancies_open"] == 21
 
 
 def test_status_change_errors(client, seeded):

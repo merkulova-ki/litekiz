@@ -14,6 +14,7 @@ from .models import (
     Platform,
     PlatformItem,
     Product,
+    ProductGtin,
     StockSnapshot,
     SyncRun,
 )
@@ -39,7 +40,7 @@ WAREHOUSES_OZON = ["Хоругвино", "Твери", "Екатеринбург
 
 
 def reset(session: Session) -> None:
-    for model in (Discrepancy, StockSnapshot, OrderRow, Cis, PlatformItem, Product, Credential, SyncRun, Account):
+    for model in (Discrepancy, StockSnapshot, OrderRow, Cis, PlatformItem, ProductGtin, Product, Credential, SyncRun, Account):
         session.exec(delete(model))
     session.commit()
 
@@ -64,7 +65,7 @@ def seed(session: Session, products_count: int = 18, seed_value: int = 42) -> di
         size = rnd.choice(SIZES)
         title = f"{base_name}, {color}, {size}"
         offer_code = f"{code}-{100 + index}"
-        barcode = f"46{rnd.randint(10**9, 10**10 - 1)}"
+        barcode = ean13(rnd)
         price = base_price + rnd.randint(-300, 700)
 
         scenario = _scenario_for(index)
@@ -72,7 +73,7 @@ def seed(session: Session, products_count: int = 18, seed_value: int = 42) -> di
 
         if scenario in ("both_barcode", "both_offer"):
             wb_barcode = barcode
-            ozon_barcode = barcode if scenario == "both_barcode" else f"46{rnd.randint(10**9, 10**10 - 1)}"
+            ozon_barcode = barcode if scenario == "both_barcode" else ean13(rnd)
             created.append(_make_item(session, account.id, Platform.wb, index, title, offer_code, wb_barcode, price))
             created.append(_make_item(session, account.id, Platform.ozon, index, title, offer_code, ozon_barcode, price))
         elif scenario == "wb_only":
@@ -86,9 +87,11 @@ def seed(session: Session, products_count: int = 18, seed_value: int = 42) -> di
         stock_total = rnd.randint(0, 60)
         _seed_stocks(session, account.id, created, stock_total, now, rnd)
 
-        _seed_orders(session, account.id, created, now, rnd, price)
+        wb_returns = _seed_orders(session, account.id, created, now, rnd, price)
 
-        _seed_codes(session, account.id, created, stock_total, now, rnd, index)
+        returned_back, returned_lost = _seed_codes(session, account.id, created, stock_total, now, rnd, index)
+        for row, code in zip(wb_returns, returned_back + returned_lost):
+            row.cis = code
 
     session.add(
         SyncRun(
@@ -105,6 +108,12 @@ def seed(session: Session, products_count: int = 18, seed_value: int = 42) -> di
         "platform_items": len(session.exec(select(PlatformItem)).all()),
         "codes": len(session.exec(select(Cis)).all()),
     }
+
+
+def ean13(rnd: random.Random) -> str:
+    body = f"46{rnd.randint(10**9, 10**10 - 1)}"
+    total = sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(body))
+    return body + str((10 - total % 10) % 10)
 
 
 def _scenario_for(index: int) -> str:
@@ -165,33 +174,37 @@ def _seed_stocks(session, account_id, items, total, now, rnd) -> None:
             )
 
 
-def _seed_orders(session, account_id, items, now, rnd, price) -> None:
+def _seed_orders(session, account_id, items, now, rnd, price) -> list[OrderRow]:
+    wb_returns = []
     for item in items:
         for _ in range(rnd.randint(3, 12)):
             happened = now - timedelta(days=rnd.randint(0, 29), hours=rnd.randint(0, 23))
             is_return = rnd.random() < 0.15
-            session.add(
-                OrderRow(
-                    account_id=account_id,
-                    platform=item.platform,
-                    platform_item_id=item.id,
-                    external_order_id=f"{item.platform.value}-{rnd.randint(10**7, 10**8)}",
-                    qty=1,
-                    price=price,
-                    is_return=is_return,
-                    happened_at=happened,
-                )
+            row = OrderRow(
+                account_id=account_id,
+                platform=item.platform,
+                platform_item_id=item.id,
+                external_order_id=f"{item.platform.value}-{rnd.randint(10**7, 10**8)}",
+                qty=1,
+                price=price,
+                is_return=is_return,
+                happened_at=happened,
             )
+            session.add(row)
+            if is_return and item.platform == Platform.wb:
+                wb_returns.append(row)
+    return wb_returns
 
 
-def _seed_codes(session, account_id, items, stock_total, now, rnd, index) -> None:
+def _seed_codes(session, account_id, items, stock_total, now, rnd, index) -> tuple[list[str], list[str]]:
     gtin = barcode_to_gtin(items[0].barcode)
     scenario = index % 4
+    extra = random.Random(7919 * (index + 1))
 
     introduced = stock_total
     frozen = 0
     retired = rnd.randint(2, 8)
-    reintroduced_after_return = retired
+    returned_back = 0
 
     if scenario == 0:
         introduced = stock_total + rnd.randint(3, 12)
@@ -199,35 +212,42 @@ def _seed_codes(session, account_id, items, stock_total, now, rnd, index) -> Non
         introduced = max(stock_total - rnd.randint(4, 15), 0)
     elif scenario == 2:
         frozen = rnd.randint(50, 400)
-    else:
-        reintroduced_after_return = 0
+    if scenario != 3:
+        returned_back = min(extra.randint(0, 2), introduced)
 
     counter = 0
 
-    def add_code(status: CisStatus, changed_at: datetime) -> None:
+    def add_code(status: CisStatus, changed_at: datetime, reintroduced: bool = False) -> str:
         nonlocal counter
         counter += 1
+        code = f"0{gtin}21{index:03d}{counter:05d}"
         session.add(
             Cis(
                 account_id=account_id,
-                cis=f"0{gtin}21{index:03d}{counter:05d}",
+                cis=code,
                 gtin=gtin,
                 status=status,
                 status_changed_at=changed_at,
+                reintroduced_at=changed_at if reintroduced else None,
             )
         )
+        return code
 
-    for _ in range(introduced - reintroduced_after_return if scenario == 3 else introduced):
-        add_code(CisStatus.introduced, now - timedelta(days=rnd.randint(31, 90)))
+    back = []
+    for number in range(introduced):
+        changed = now - timedelta(days=rnd.randint(31, 90))
+        if number < introduced - returned_back:
+            add_code(CisStatus.introduced, changed)
+        else:
+            back.append(add_code(CisStatus.introduced, now - timedelta(days=extra.randint(1, 20)), reintroduced=True))
 
     for _ in range(frozen):
         add_code(rnd.choice([CisStatus.emitted, CisStatus.applied]), now - timedelta(days=rnd.randint(5, 60)))
 
-    for _ in range(retired):
-        add_code(CisStatus.retired, now - timedelta(days=rnd.randint(1, 25)))
+    sold = [add_code(CisStatus.retired, now - timedelta(days=rnd.randint(1, 25))) for _ in range(retired)]
 
-    for _ in range(reintroduced_after_return if scenario == 3 else 0):
-        add_code(CisStatus.introduced, now - timedelta(days=rnd.randint(1, 20)))
+    lost = sold[: extra.randint(1, len(sold))] if scenario == 3 else []
+    return back, lost
 
 
 def _seed_credentials(session: Session, account_id: int) -> None:
@@ -236,7 +256,7 @@ def _seed_credentials(session: Session, account_id: int) -> None:
 
     demo_keys = [
         (CredentialKind.wb, "WB · основной токен", "eyJhbGciOiJFUzI1NiIsImtpZCI6IkRFTU8ifQ.demo-wb-token", 180),
-        (CredentialKind.ozon, "Ozon · Seller API", "d1f4c0de-0000-4a1b-9c2d-demoozonkey", 90),
+        (CredentialKind.ozon, "Ozon · Seller API", "123456:d1f4c0de-0000-4a1b-9c2d-demoozonkey", 90),
         (CredentialKind.gismt, "ГИС МТ · песочница", "demo-gismt-sandbox-token", 1),
     ]
     today = date.today()

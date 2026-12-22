@@ -11,7 +11,7 @@ def test_seed_if_empty_fills_base(engine, monkeypatch):
 
     with Session(engine) as session:
         assert len(session.exec(select(Account)).all()) == 1
-        assert len(session.exec(select(Discrepancy)).all()) == 26
+        assert len(session.exec(select(Discrepancy)).all()) == 22
 
 
 def test_seed_if_empty_keeps_existing_data(engine, monkeypatch):

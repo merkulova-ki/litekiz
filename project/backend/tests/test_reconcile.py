@@ -10,11 +10,12 @@ from app.models import (
     DiscrepancyStatus,
     DiscrepancyType,
     Platform,
+    ProductGtin,
     SyncRun,
 )
 from app.reconcile import latest_stock_by_product, run_reconciliation
 
-GTIN = "04600000000017"
+GTIN = "04600000000015"
 
 
 def discrepancies(session, dtype=None):
@@ -97,7 +98,7 @@ def test_frozen_codes_use_code_price(session, factory, account, wb_item):
 def test_return_not_reintroduced(session, factory, account, wb_item):
     factory.orders(wb_item, 4, is_return=True, days_ago=3)
     factory.codes(GTIN, CisStatus.retired, 5, days_ago=10)
-    factory.codes(GTIN, CisStatus.introduced, 1, days_ago=2)
+    factory.codes(GTIN, CisStatus.introduced, 1, days_ago=2, reintroduced=True)
     factory.stock(wb_item, 1)
     factory.commit()
 
@@ -107,6 +108,114 @@ def test_return_not_reintroduced(session, factory, account, wb_item):
     assert [(d.type, d.qty, d.amount) for d in found] == [
         (DiscrepancyType.return_not_reintroduced, 3, 300.0)
     ]
+    assert "оценка по количеству возвратов без кодов – 3 шт." in found[0].comment
+
+
+def test_new_goods_do_not_hide_returns(session, factory, account, wb_item):
+    factory.orders(wb_item, 3, is_return=True, days_ago=3)
+    factory.codes(GTIN, CisStatus.retired, 3, days_ago=10)
+    factory.codes(GTIN, CisStatus.introduced, 20, days_ago=2)
+    factory.stock(wb_item, 20)
+    factory.commit()
+
+    run_reconciliation(session, account.id)
+
+    found = discrepancies(session, DiscrepancyType.return_not_reintroduced)
+    assert [d.qty for d in found] == [3]
+
+
+def test_returned_codes_are_counted_exactly(session, factory, account, wb_item):
+    lost = factory.codes(GTIN, CisStatus.retired, 2, days_ago=10)
+    back = factory.codes(GTIN, CisStatus.introduced, 1, days_ago=2, reintroduced=True)
+    factory.codes(GTIN, CisStatus.retired, 6, days_ago=12)
+    factory.orders(wb_item, 3, is_return=True, days_ago=3, codes=lost + back)
+    factory.stock(wb_item, 1)
+    factory.commit()
+
+    run_reconciliation(session, account.id)
+
+    found = discrepancies(session, DiscrepancyType.return_not_reintroduced)
+    assert [(d.qty, d.amount) for d in found] == [(2, 200.0)]
+    assert "по кодам возвратов – 2 шт." in found[0].comment
+    assert "оценка" not in found[0].comment
+
+
+def test_repeated_return_of_one_code_counts_once(session, factory, account, wb_item):
+    lost = factory.codes(GTIN, CisStatus.retired, 1, days_ago=10)
+    factory.orders(wb_item, 2, is_return=True, days_ago=3, codes=lost * 2)
+    factory.stock(wb_item, 0)
+    factory.commit()
+
+    run_reconciliation(session, account.id)
+
+    found = discrepancies(session, DiscrepancyType.return_not_reintroduced)
+    assert [d.qty for d in found] == [1]
+
+
+def test_returned_code_from_other_window_is_ignored(session, factory, account, wb_item):
+    old = factory.codes(GTIN, CisStatus.retired, 1, days_ago=50)
+    factory.orders(wb_item, 1, is_return=True, days_ago=45, codes=old)
+    factory.stock(wb_item, 0)
+    factory.commit()
+
+    run_reconciliation(session, account.id)
+
+    assert discrepancies(session, DiscrepancyType.return_not_reintroduced) == []
+
+
+def test_stock_and_return_overlap_is_counted_once(session, factory, account, wb_item):
+    lost = factory.codes(GTIN, CisStatus.retired, 2, days_ago=10)
+    factory.codes(GTIN, CisStatus.introduced, 5)
+    factory.orders(wb_item, 2, is_return=True, days_ago=3, codes=lost)
+    factory.stock(wb_item, 8)
+    factory.commit()
+
+    result = run_reconciliation(session, account.id)
+
+    found = {d.type: d for d in discrepancies(session)}
+    assert found[DiscrepancyType.return_not_reintroduced].qty == 2
+    assert found[DiscrepancyType.stock_without_code].qty == 1
+    assert "2 шт. учтены как возвраты" in found[DiscrepancyType.stock_without_code].comment
+    assert result["total_amount"] == 300.0
+
+
+def test_codes_of_every_product_gtin_are_counted(session, factory, account, product, wb_item):
+    session.add(ProductGtin(account_id=account.id, product_id=product.id, gtin="04600000000022"))
+    factory.stock(wb_item, 10)
+    factory.codes(GTIN, CisStatus.introduced, 6)
+    factory.codes("04600000000022", CisStatus.introduced, 4)
+    factory.commit()
+
+    run_reconciliation(session, account.id)
+
+    assert discrepancies(session) == []
+
+
+def test_incomplete_stock_data_skips_stock_classes(session, factory, account, wb_item, ozon_item):
+    factory.stock(wb_item, 2)
+    factory.codes(GTIN, CisStatus.introduced, 10)
+    factory.codes(GTIN, CisStatus.emitted, 3)
+    factory.commit()
+
+    result = run_reconciliation(session, account.id)
+
+    assert result["products_without_stock_data"] == 1
+    assert {d.type for d in discrepancies(session)} == {DiscrepancyType.frozen_codes}
+
+
+def test_assumed_cost_is_marked(session, factory, account, product, wb_item):
+    factory.stock(wb_item, 7)
+    factory.codes(GTIN, CisStatus.introduced, 10)
+    factory.commit()
+
+    run_reconciliation(session, account.id)
+    assert "условная" in discrepancies(session)[0].comment
+
+    product.cost_source = "manual"
+    session.add(product)
+    session.commit()
+    run_reconciliation(session, account.id)
+    assert "условная" not in discrepancies(session)[0].comment
 
 
 def test_old_returns_and_retirements_are_outside_window(session, factory, account, wb_item):
@@ -141,7 +250,7 @@ def test_only_latest_snapshot_counts(session, factory, account, wb_item):
 def test_stock_sums_across_platforms_and_skips_unmatched(session, factory, account, wb_item, ozon_item):
     factory.stock(wb_item, 3)
     factory.stock(ozon_item, 4)
-    lonely = factory.item(Platform.wb, barcode="4600000000024", offer_code="X")
+    lonely = factory.item(Platform.wb, barcode="4600000000022", offer_code="X")
     factory.stock(lonely, 100)
     factory.commit()
 
@@ -210,6 +319,28 @@ def test_rerun_updates_in_progress_and_keeps_status(session, factory, account, w
     assert result["discrepancies_found"] == 0
 
 
+def test_in_progress_is_closed_when_cause_removed(session, factory, account, wb_item):
+    factory.stock(wb_item, 7)
+    factory.codes(GTIN, CisStatus.introduced, 10)
+    factory.commit()
+    run_reconciliation(session, account.id)
+    first = discrepancies(session)[0]
+    first.status = DiscrepancyStatus.in_progress
+    session.add(first)
+    session.commit()
+
+    factory.stock(wb_item, 10, taken_at=factory.now + timedelta(minutes=1))
+    factory.commit()
+    result = run_reconciliation(session, account.id)
+
+    session.refresh(first)
+    assert first.status == DiscrepancyStatus.resolved
+    assert (first.qty, first.amount) == (0, 0.0)
+    assert first.comment.startswith("Причина устранена")
+    assert result["discrepancies_closed"] == 1
+    assert discrepancies(session) == [first]
+
+
 def test_fixed_problem_removes_new_discrepancy(session, factory, account, wb_item):
     factory.stock(wb_item, 7)
     factory.codes(GTIN, CisStatus.introduced, 10)
@@ -227,10 +358,11 @@ def test_comments_follow_brand_tone(session, factory, account, wb_item, ozon_ite
     factory.stock(wb_item, 7)
     factory.codes(GTIN, CisStatus.introduced, 10)
     factory.codes(GTIN, CisStatus.emitted, 5)
+    factory.stock(ozon_item, 0)
     factory.orders(ozon_item, 3, is_return=True)
     factory.codes(GTIN, CisStatus.retired, 3, days_ago=3)
-    other = factory.product(gtin="04600000000024")
-    other_item = factory.item(Platform.wb, barcode="4600000000024", offer_code="X", product=other)
+    other = factory.product(gtin="04600000000022")
+    other_item = factory.item(Platform.wb, barcode="4600000000022", offer_code="X", product=other)
     factory.stock(other_item, 5)
     factory.commit()
 
@@ -255,5 +387,13 @@ def test_run_is_logged(session, factory, account, wb_item):
     runs = session.exec(select(SyncRun).where(SyncRun.kind == "reconcile")).all()
     assert len(runs) == 1
     assert runs[0].account_id == account.id
-    assert runs[0].message == "товаров: 1, новых расхождений: 1"
-    assert set(result) == {"products_checked", "discrepancies_found", "total_amount", "as_of"}
+    assert runs[0].message == "товаров: 1, новых расхождений: 1, закрыто: 0, без данных об остатках: 0"
+    assert set(result) == {
+        "products_checked",
+        "discrepancies_found",
+        "discrepancies_closed",
+        "products_without_stock_data",
+        "total_amount",
+        "as_of",
+        "duration_ms",
+    }
