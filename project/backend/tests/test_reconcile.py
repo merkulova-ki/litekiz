@@ -341,6 +341,27 @@ def test_in_progress_is_closed_when_cause_removed(session, factory, account, wb_
     assert discrepancies(session) == [first]
 
 
+@pytest.mark.parametrize("closed", [DiscrepancyStatus.resolved, DiscrepancyStatus.ignored])
+def test_closed_discrepancy_stays_in_history(session, factory, account, wb_item, closed):
+    factory.stock(wb_item, 7)
+    factory.codes(GTIN, CisStatus.introduced, 10)
+    factory.commit()
+    run_reconciliation(session, account.id)
+    first = discrepancies(session)[0]
+    first.status = closed
+    session.add(first)
+    session.commit()
+
+    run_reconciliation(session, account.id)
+    rows = sorted(discrepancies(session), key=lambda d: d.id)
+    assert [(d.status, d.qty) for d in rows] == [(closed, 3), (DiscrepancyStatus.new, 3)]
+
+    factory.stock(wb_item, 10, taken_at=factory.now + timedelta(minutes=1))
+    factory.commit()
+    run_reconciliation(session, account.id)
+    assert [(d.status, d.qty) for d in discrepancies(session)] == [(closed, 3)]
+
+
 def test_fixed_problem_removes_new_discrepancy(session, factory, account, wb_item):
     factory.stock(wb_item, 7)
     factory.codes(GTIN, CisStatus.introduced, 10)
