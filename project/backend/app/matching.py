@@ -6,6 +6,8 @@ from .models import PlatformItem, Product, ProductGtin
 
 COST_SHARE_OF_PRICE = 0.55
 GTIN_LENGTHS = (8, 12, 13, 14)
+TECHNICAL_PREFIX = "29"
+UNLINKED = "unlinked"
 
 
 def digits_only(barcode: str) -> str:
@@ -23,14 +25,16 @@ def is_valid_gtin(barcode: str) -> bool:
 
 def is_internal_barcode(barcode: str) -> bool:
     digits = (barcode or "").replace(" ", "").replace("-", "")
-    return len(digits) == 13 and digits.startswith("2")
+    if len(digits) == 14 and digits.startswith("0"):
+        digits = digits[1:]
+    return len(digits) == 13 and digits.startswith("2") and not digits.startswith(TECHNICAL_PREFIX)
 
 
 def barcode_problem(barcode: str) -> str:
     if not is_valid_gtin(barcode):
         return "контрольная цифра или длина не соответствуют GTIN"
     if is_internal_barcode(barcode):
-        return "штрихкод внутреннего диапазона 200–299, не GTIN"
+        return "штрихкод ограниченного обращения с префиксом 200–289, не GTIN"
     return ""
 
 
@@ -85,12 +89,14 @@ def attach_gtins(session: Session, product: Product, gtins: list[str], owners: d
         session.add(product)
 
 
-def _new_product(session: Session, sample: PlatformItem, gtins: list[str], owners: dict[str, int]) -> Product:
+def _new_product(session: Session, items: list[PlatformItem], gtins: list[str], owners: dict[str, int]) -> Product:
+    sample = items[0]
+    price = next((i.price for i in items if i.price and i.price > 0), 0.0)
     product = Product(
         account_id=sample.account_id,
         gtin=gtins[0] if gtins else "",
         name=sample.name,
-        cost_price=round(sample.price * COST_SHARE_OF_PRICE, 2),
+        cost_price=round(price * COST_SHARE_OF_PRICE, 2),
         cost_source="assumed",
     )
     session.add(product)
@@ -101,6 +107,11 @@ def _new_product(session: Session, sample: PlatformItem, gtins: list[str], owner
 
 
 def _link(session: Session, items: list[PlatformItem], product: Product, source: str, owners: dict[str, int]) -> None:
+    if product.cost_source == "assumed" and product.cost_price <= 0:
+        price = next((i.price for i in items if i.price and i.price > 0), 0.0)
+        if price:
+            product.cost_price = round(price * COST_SHARE_OF_PRICE, 2)
+            session.add(product)
     gtins: list[str] = []
     for item in items:
         item.product_id = product.id
@@ -153,8 +164,17 @@ def auto_match(session: Session, account_id: int) -> dict:
     stats = {"by_barcode": 0, "by_offer_code": 0, "created": 0, "ambiguous": 0, "invalid_barcode": 0, "left_unmatched": 0}
     owners = gtin_owners(session, account_id)
 
+    platforms = session.exec(
+        select(PlatformItem.platform).where(PlatformItem.account_id == account_id).distinct()
+    ).all()
+    single = len(platforms) == 1
+
     pending = session.exec(
-        select(PlatformItem).where(PlatformItem.account_id == account_id, PlatformItem.product_id.is_(None))
+        select(PlatformItem).where(
+            PlatformItem.account_id == account_id,
+            PlatformItem.product_id.is_(None),
+            PlatformItem.match_source != UNLINKED,
+        )
     ).all()
     for item in pending:
         item.match_note = ""
@@ -169,11 +189,11 @@ def auto_match(session: Session, account_id: int) -> dict:
             continue
         if existing:
             product = session.get(Product, existing.pop())
-        elif len({i.platform for i in group}) >= 2:
+        elif single or len({i.platform for i in group}) >= 2:
             gtins = []
             for item in group:
                 gtins += [g for g in item_gtins(item) if g not in gtins]
-            product = _new_product(session, group[0], gtins, owners)
+            product = _new_product(session, group, gtins, owners)
             stats["created"] += 1
         else:
             continue
@@ -190,9 +210,9 @@ def auto_match(session: Session, account_id: int) -> dict:
             by_offer[key].append(item)
 
     for key, group in by_offer.items():
-        platforms = [i.platform for i in group]
+        group_platforms = [i.platform for i in group]
         known = offer_index.get(key, set())
-        if len(platforms) != len(set(platforms)) or len(known) > 1:
+        if len(group_platforms) != len(set(group_platforms)) or len(known) > 1:
             for item in group:
                 item.match_note = f"Артикул «{group[0].offer_code}» неоднозначен: несколько карточек или товаров"
                 session.add(item)
@@ -210,8 +230,8 @@ def auto_match(session: Session, account_id: int) -> dict:
             continue
         if known:
             product = session.get(Product, next(iter(known)))
-        elif len(set(platforms)) >= 2 and gtins:
-            product = _new_product(session, group[0], gtins, owners)
+        elif (single or len(set(group_platforms)) >= 2) and gtins:
+            product = _new_product(session, group, gtins, owners)
             stats["created"] += 1
         else:
             continue
@@ -224,6 +244,9 @@ def auto_match(session: Session, account_id: int) -> dict:
             problem = barcode_problem(item.barcode) if item.barcode else "штрихкод не указан"
             item.match_note = item.match_note or f"Штрихкод не используется для сопоставления: {problem}"
             stats["invalid_barcode"] += 1
+            session.add(item)
+        elif item.product_id is None and not item.match_note:
+            item.match_note = "Карточка найдена только на одной площадке: товар создаётся из неё вручную"
             session.add(item)
 
     session.commit()
@@ -245,12 +268,37 @@ def link_manually(session: Session, item_id: int, product_id: int | None) -> Pla
             raise ValueError("Штрихкод карточки уже принадлежит другому товару")
         _link(session, [item], product, "manual", owners)
     else:
+        if item.product_id is not None:
+            _release_gtins(session, item)
         item.product_id = None
-        item.match_source = ""
+        item.match_source = UNLINKED
+        item.match_note = "Карточка отвязана вручную и в автосопоставление не входит"
         session.add(item)
     session.commit()
     session.refresh(item)
     return item
+
+
+def _release_gtins(session: Session, item: PlatformItem) -> None:
+    product = session.get(Product, item.product_id)
+    if product is None:
+        return
+    others = session.exec(
+        select(PlatformItem).where(PlatformItem.product_id == product.id, PlatformItem.id != item.id)
+    ).all()
+    kept = {g for other in others for g in item_gtins(other)}
+    released = [g for g in item_gtins(item) if g not in kept]
+    if not released:
+        return
+    remaining = []
+    for row in session.exec(select(ProductGtin).where(ProductGtin.product_id == product.id)).all():
+        if row.gtin in released:
+            session.delete(row)
+        else:
+            remaining.append(row.gtin)
+    if product.gtin in released:
+        product.gtin = remaining[0] if remaining else ""
+        session.add(product)
 
 
 def create_product_from_item(session: Session, item_id: int) -> Product:
@@ -263,7 +311,7 @@ def create_product_from_item(session: Session, item_id: int) -> Product:
     owners = gtin_owners(session, item.account_id)
     if any(g in owners for g in gtins):
         raise ValueError("Штрихкод карточки уже принадлежит другому товару")
-    product = _new_product(session, item, gtins, owners)
+    product = _new_product(session, [item], gtins, owners)
     _link(session, [item], product, "manual", owners)
     session.commit()
     session.refresh(product)

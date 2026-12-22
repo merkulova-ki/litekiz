@@ -6,11 +6,13 @@ from sqlmodel import Session, select
 
 from .config import get_settings
 from .models import (
+    ALL_GTINS,
     Cis,
     CisStatus,
     Discrepancy,
     DiscrepancyStatus,
     DiscrepancyType,
+    GtinLimit,
     OrderRow,
     PlatformItem,
     Product,
@@ -183,6 +185,15 @@ def cost_note(product: Product) -> str:
     return ""
 
 
+def partial_code_products(session: Session, account_id: int, gtins_of: dict[int, list[str]]) -> set[int]:
+    limited = set(session.exec(select(GtinLimit.gtin).where(GtinLimit.account_id == account_id)).all())
+    if not limited:
+        return set()
+    if ALL_GTINS in limited:
+        return set(gtins_of)
+    return {product_id for product_id, gtins in gtins_of.items() if limited.intersection(gtins)}
+
+
 def run_reconciliation(session: Session, account_id: int) -> dict:
     started = datetime.utcnow()
     settings = get_settings()
@@ -192,6 +203,7 @@ def run_reconciliation(session: Session, account_id: int) -> dict:
     by_gtin, by_code = load_codes(session, account_id)
     gtins_of = gtins_by_product(session, account_id)
     returns = returns_by_product(session, account_id, since)
+    partial = partial_code_products(session, account_id, gtins_of)
 
     products = session.exec(select(Product).where(Product.account_id == account_id)).all()
 
@@ -258,7 +270,7 @@ def run_reconciliation(session: Session, account_id: int) -> dict:
         not_back = exact + estimate
         note = cost_note(product)
 
-        if product.id not in incomplete:
+        if product.id not in incomplete and product.id not in partial:
             on_stock = stock.get(product.id, 0)
             add(
                 product,
@@ -311,6 +323,7 @@ def run_reconciliation(session: Session, account_id: int) -> dict:
         message=(
             f"товаров: {len(products)}, новых расхождений: {len(found)}, закрыто: {len(closed)}, "
             f"без данных об остатках: {len(incomplete)}"
+            + (f", с неполной выгрузкой кодов: {len(partial)}" if partial else "")
         ),
         duration_ms=duration_ms,
     )
@@ -322,6 +335,7 @@ def run_reconciliation(session: Session, account_id: int) -> dict:
         "discrepancies_found": len(found),
         "discrepancies_closed": len(closed),
         "products_without_stock_data": len(incomplete),
+        "products_with_partial_codes": len(partial),
         "total_amount": round(sum(d.amount for d in found), 2),
         "as_of": started.isoformat(timespec="seconds"),
         "duration_ms": duration_ms,

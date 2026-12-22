@@ -14,6 +14,7 @@ from .models import (
     Platform,
     PlatformItem,
     Product,
+    GtinLimit,
     ProductGtin,
     StockSnapshot,
     SyncRun,
@@ -40,7 +41,7 @@ WAREHOUSES_OZON = ["Хоругвино", "Твери", "Екатеринбург
 
 
 def reset(session: Session) -> None:
-    for model in (Discrepancy, StockSnapshot, OrderRow, Cis, PlatformItem, ProductGtin, Product, Credential, SyncRun, Account):
+    for model in (Discrepancy, StockSnapshot, OrderRow, Cis, PlatformItem, ProductGtin, GtinLimit, Product, Credential, SyncRun, Account):
         session.exec(delete(model))
     session.commit()
 

@@ -12,6 +12,8 @@ from app.matching import (
     product_gtins,
     set_cost,
 )
+from app.collectors.rows import ItemRow
+from app.collectors.store import save_items
 from app.models import Platform, PlatformItem, Product, ProductGtin
 
 EMPTY_STATS = {
@@ -62,8 +64,15 @@ def test_gtin_check_digit(barcode, valid):
 
 def test_internal_barcode_is_not_gtin():
     assert is_valid_gtin("2000000000008")
-    assert "200–299" in barcode_problem("2000000000008")
+    assert "200–289" in barcode_problem("2000000000008")
+    assert "200–289" in barcode_problem("02000000000008")
     assert barcode_problem("4600000000015") == ""
+
+
+def test_technical_gtin_of_national_catalog_is_used():
+    assert barcode_problem("2900000000018") == ""
+    assert barcode_problem("02900000000018") == ""
+    assert barcode_to_gtin("2900000000018") == "02900000000018"
 
 
 def test_same_barcode_on_two_platforms_creates_one_product(session, factory, account):
@@ -115,12 +124,53 @@ def test_offer_code_match_keeps_every_gtin(session, factory, account):
 def test_item_on_one_platform_stays_unmatched(session, factory, account):
     factory.item(Platform.wb, barcode="4600000000015", offer_code="A")
     factory.item(Platform.wb, barcode="4600000000015", offer_code="B")
+    factory.item(Platform.ozon, barcode="4600000000022", offer_code="C")
     factory.commit()
 
     stats = auto_match(session, account.id)
 
-    assert stats == stats_with(left_unmatched=2)
+    assert stats == stats_with(left_unmatched=3)
     assert session.exec(select(Product)).all() == []
+    notes = {i.match_note for i in session.exec(select(PlatformItem)).all()}
+    assert notes == {"Карточка найдена только на одной площадке: товар создаётся из неё вручную"}
+
+
+def test_account_with_one_platform_gets_products(session, factory, account):
+    factory.item(Platform.wb, barcode="4600000000015", offer_code="A", price=1000)
+    factory.item(Platform.wb, barcode="4600000000022", offer_code="B", price=2000)
+    factory.commit()
+
+    stats = auto_match(session, account.id)
+
+    assert stats == stats_with(by_barcode=2, created=2)
+    assert sorted(p.cost_price for p in session.exec(select(Product)).all()) == [550.0, 1100.0]
+
+
+def test_new_product_cost_uses_card_with_price(session, factory, account):
+    factory.item(Platform.wb, barcode="4600000000015", offer_code="A", price=0)
+    factory.item(Platform.ozon, barcode="4600000000015", offer_code="A", price=1000)
+    factory.commit()
+
+    auto_match(session, account.id)
+
+    product = session.exec(select(Product)).one()
+    assert product.cost_price == 550.0
+    assert product.cost_source == "assumed"
+
+
+def test_assumed_cost_is_filled_when_priced_card_joins_later(session, factory, account):
+    factory.item(Platform.wb, barcode="4600000000015", offer_code="A", price=0)
+    factory.commit()
+    auto_match(session, account.id)
+    product = session.exec(select(Product)).one()
+    assert product.cost_price == 0
+
+    factory.item(Platform.ozon, barcode="4600000000015", offer_code="A", price=1000)
+    factory.commit()
+    auto_match(session, account.id)
+
+    session.refresh(product)
+    assert product.cost_price == 550.0
 
 
 def test_ambiguous_offer_code_is_not_matched(session, factory, account):
@@ -268,10 +318,13 @@ def test_auto_match_ignores_other_accounts(session, factory, account):
     )
     factory.commit()
 
+    factory.item(Platform.ozon, barcode="4600000000022", offer_code="Y")
+    factory.commit()
+
     stats = auto_match(session, account.id)
 
     assert stats["created"] == 0
-    assert stats["left_unmatched"] == 1
+    assert stats["left_unmatched"] == 2
 
 
 def test_link_manually_and_unlink(session, factory):
@@ -285,7 +338,34 @@ def test_link_manually_and_unlink(session, factory):
 
     unlinked = link_manually(session, item.id, None)
     assert unlinked.product_id is None
-    assert unlinked.match_source == ""
+    assert unlinked.match_source == "unlinked"
+
+
+def test_unlink_releases_gtin_of_wrong_offer_match(session, factory, account):
+    factory.item(Platform.wb, barcode="4600000000015", offer_code="B-2")
+    wrong = factory.item(Platform.ozon, barcode="4600000000022", offer_code="B-2")
+    factory.item(Platform.ozon, barcode="4600000000039", offer_code="C")
+    factory.commit()
+    auto_match(session, account.id)
+    product = session.get(Product, wrong.product_id)
+    assert product_gtins(session, product) == ["04600000000015", "04600000000022"]
+
+    link_manually(session, wrong.id, None)
+
+    assert product_gtins(session, product) == ["04600000000015"]
+    other = create_product_from_item(session, wrong.id)
+    assert other.id != product.id
+    link_manually(session, wrong.id, None)
+    stats = auto_match(session, account.id)
+    session.refresh(wrong)
+    assert wrong.product_id is None
+    assert stats["by_offer_code"] == 0
+
+    save_items(session, account.id, Platform.ozon, [
+        ItemRow(external_id=wrong.external_id, offer_code="B-2", name=wrong.name, price=0, barcodes=["4600000000046"])
+    ])
+    session.refresh(wrong)
+    assert wrong.match_source == ""
 
 
 def test_link_manually_rejects_foreign_gtin(session, factory):

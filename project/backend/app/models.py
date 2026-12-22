@@ -79,6 +79,16 @@ class ProductGtin(SQLModel, table=True):
     gtin: str = Field(index=True)
 
 
+ALL_GTINS = "*"
+
+
+class GtinLimit(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: int = Field(foreign_key="account.id", index=True)
+    gtin: str = Field(index=True)
+    noted_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class PlatformItem(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     account_id: int = Field(foreign_key="account.id", index=True)

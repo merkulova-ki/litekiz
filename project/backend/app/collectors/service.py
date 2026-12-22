@@ -8,7 +8,7 @@ from sqlmodel import Session, func, select
 from ..config import Settings, get_settings
 from ..crypto import decrypt
 from ..matching import item_gtins
-from ..models import Cis, Credential, CredentialKind, Platform, PlatformItem, Product, ProductGtin, SyncRun
+from ..models import ALL_GTINS, Cis, Credential, CredentialKind, GtinLimit, Platform, PlatformItem, Product, ProductGtin, SyncRun
 from .gismt import GisMtCollector
 from .http import ApiClient, ApiError
 from .ozon import OzonCollector
@@ -90,8 +90,14 @@ class Collector:
                 stats = getattr(self, f"collect_{source}")()
                 status, message = "ok", self.describe(stats)
             except (ApiError, CollectError) as error:
+                self.session.rollback()
                 stats = {"error": str(error)}
                 status, message = "error", str(error)
+            except Exception as error:
+                self.session.rollback()
+                text = f"непредвиденная ошибка {type(error).__name__}: {error}"
+                stats = {"error": text}
+                status, message = "error", text
             stats["duration_ms"] = int((time.monotonic() - clock) * 1000)
             self.session.add(
                 SyncRun(
@@ -169,11 +175,20 @@ class Collector:
         collector = GisMtCollector(api, self.settings.gismt_product_groups_list)
         codes = collector.codes(self.known_gtins(), self.codes_per_gtin())
         stats = {"codes": save_codes(self.session, self.account_id, codes, now)}
+        self.save_limits(collector.limited, now)
         stats["batches"] = collector.batches
         stats["limit_reached"] = len(collector.limited)
         stats["requests"] = api.requests
         stats["retries"] = api.retries
         return stats
+
+    def save_limits(self, limited: list[str], now: datetime) -> None:
+        for row in self.session.exec(select(GtinLimit).where(GtinLimit.account_id == self.account_id)).all():
+            self.session.delete(row)
+        for gtin in limited:
+            value = gtin if gtin.isdigit() else ALL_GTINS
+            self.session.add(GtinLimit(account_id=self.account_id, gtin=value, noted_at=now))
+        self.session.commit()
 
     def known_gtins(self) -> list[str]:
         gtins: set[str] = set()

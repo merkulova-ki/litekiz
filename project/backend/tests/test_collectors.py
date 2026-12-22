@@ -13,7 +13,16 @@ from app.collectors.service import Collector, ozon_keys
 from app.config import Settings
 from app.crypto import encrypt, hint
 from app.matching import auto_match, import_costs
-from app.models import Credential, CredentialKind, Discrepancy, PlatformItem, Product, StockSnapshot, SyncRun
+from app.models import (
+    Credential,
+    CredentialKind,
+    Discrepancy,
+    DiscrepancyType,
+    PlatformItem,
+    Product,
+    StockSnapshot,
+    SyncRun,
+)
 from app.reconcile import run_reconciliation
 from emulators.app import create_app
 from emulators.state import MarketState
@@ -402,3 +411,35 @@ def test_gtin_over_search_limit_is_reported(session, account):
     stats = result["gismt"]
     assert stats["limit_reached"] == 2
     assert stats["codes"]["created"] == 20_000
+
+
+def test_partial_code_list_gives_no_false_stock_discrepancy(session, account):
+    market = MarketState(models=1, seed=5, stock_range=(10_100, 10_200))
+    emulator = TestClient(create_app(market))
+    gismt_ready(session, account, emulator)
+    collected = collector(session, account.id, emulator).run(["wb", "ozon", "gismt"])
+    auto_match(session, account.id)
+    import_costs(session, account.id, market.costs_csv())
+
+    result = run_reconciliation(session, account.id)
+
+    assert result["products_with_partial_codes"] == collected["gismt"]["limit_reached"] == 2
+    types = {d.type for d in session.exec(select(Discrepancy)).all()}
+    assert not types & {DiscrepancyType.code_without_stock, DiscrepancyType.stock_without_code}
+
+
+def test_unexpected_error_in_one_source_does_not_stop_others(session, account, market, emulator):
+    add_credentials(session, account.id)
+    worker = collector(session, account.id, emulator)
+
+    def broken():
+        raise ValueError("ответ не разобран")
+
+    worker.collect_ozon = broken
+    result = worker.run(["ozon", "wb"])
+
+    assert result["ozon"]["status"] == "error"
+    assert "непредвиденная ошибка ValueError" in result["ozon"]["error"]
+    assert result["wb"]["status"] == "ok"
+    runs = {r.kind: r.status for r in session.exec(select(SyncRun)).all()}
+    assert runs == {"collect_ozon": "error", "collect_wb": "ok"}

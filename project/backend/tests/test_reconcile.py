@@ -9,6 +9,7 @@ from app.models import (
     Discrepancy,
     DiscrepancyStatus,
     DiscrepancyType,
+    GtinLimit,
     Platform,
     ProductGtin,
     SyncRun,
@@ -201,6 +202,22 @@ def test_incomplete_stock_data_skips_stock_classes(session, factory, account, wb
 
     assert result["products_without_stock_data"] == 1
     assert {d.type for d in discrepancies(session)} == {DiscrepancyType.frozen_codes}
+
+
+def test_partial_code_list_skips_stock_classes(session, factory, account, wb_item, ozon_item):
+    factory.stock(wb_item, 12)
+    factory.stock(ozon_item, 3)
+    factory.codes(GTIN, CisStatus.introduced, 10)
+    factory.codes(GTIN, CisStatus.emitted, 3)
+    session.add(GtinLimit(account_id=account.id, gtin=GTIN))
+    factory.commit()
+
+    result = run_reconciliation(session, account.id)
+
+    assert result["products_with_partial_codes"] == 1
+    assert {d.type for d in discrepancies(session)} == {DiscrepancyType.frozen_codes}
+    run = session.exec(select(SyncRun)).one()
+    assert run.message.endswith("с неполной выгрузкой кодов: 1")
 
 
 def test_assumed_cost_is_marked(session, factory, account, product, wb_item):
@@ -414,6 +431,7 @@ def test_run_is_logged(session, factory, account, wb_item):
         "discrepancies_found",
         "discrepancies_closed",
         "products_without_stock_data",
+        "products_with_partial_codes",
         "total_amount",
         "as_of",
         "duration_ms",

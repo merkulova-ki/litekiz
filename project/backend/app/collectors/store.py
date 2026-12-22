@@ -2,6 +2,7 @@ from datetime import datetime
 
 from sqlmodel import Session, select
 
+from ..matching import UNLINKED
 from ..models import Cis, CisStatus, OrderRow, Platform, PlatformItem, StockSnapshot
 from .rows import CodeRow, ItemRow, ReturnRow, StockReport
 
@@ -37,6 +38,8 @@ def save_items(session: Session, account_id: int, platform: Platform, rows: list
         else:
             if (item.barcode, item.extra_barcodes) != (barcode, extra):
                 item.match_note = ""
+                if item.match_source == UNLINKED:
+                    item.match_source = ""
             item.offer_code = row.offer_code
             item.barcode = barcode
             item.extra_barcodes = extra
