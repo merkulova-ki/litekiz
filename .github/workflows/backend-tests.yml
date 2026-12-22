@@ -1,0 +1,31 @@
+# Положить в репозиторий как .github/workflows/backend-tests.yml
+name: Тесты серверной части
+
+# Запускать при изменении серверной части или самого этого файла
+on:
+  push:
+    paths:
+      - "project/backend/**"
+      - ".github/workflows/backend-tests.yml"
+  pull_request:
+    paths:
+      - "project/backend/**"
+      - ".github/workflows/backend-tests.yml"
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: project/backend # все команды выполняются в каталоге серверной части
+    steps:
+      - uses: actions/checkout@v7 # получить код репозитория
+      - uses: actions/setup-python@v7 # установить Python
+        with:
+          python-version: "3.12"
+      - name: Установить зависимости, pytest и ruff
+        run: pip install -r requirements-dev.txt
+      - name: Проверить код программой ruff
+        run: ruff check .
+      - name: Выполнить тесты
+        run: pytest

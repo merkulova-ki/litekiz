@@ -6,6 +6,11 @@ from pydantic import BaseModel
 from .models import CredentialKind, DiscrepancyStatus, DiscrepancyType, Platform
 
 
+class AccountIn(BaseModel):
+    name: str
+    inn: str = ""
+
+
 class AccountOut(BaseModel):
     id: int
     name: str
@@ -30,6 +35,7 @@ class CredentialOut(BaseModel):
     last_check_at: Optional[datetime]
     last_check_ok: Optional[bool]
     last_check_message: str
+    token_expires_at: Optional[datetime] = None
 
 
 class PlatformItemOut(BaseModel):
@@ -38,17 +44,21 @@ class PlatformItemOut(BaseModel):
     external_id: str
     offer_code: str
     barcode: str
+    extra_barcodes: str = ""
     name: str
     price: float
     product_id: Optional[int]
     match_source: str
+    match_note: str = ""
 
 
 class ProductOut(BaseModel):
     id: int
     gtin: str
+    gtins: list[str] = []
     name: str
     cost_price: float
+    cost_source: str = "assumed"
     stock: int
     codes_introduced: int
     codes_frozen: int
@@ -59,6 +69,15 @@ class ProductOut(BaseModel):
 class MatchRequest(BaseModel):
     item_id: int
     product_id: Optional[int] = None
+
+
+class CostPatch(BaseModel):
+    cost_price: float
+
+
+class TokenIn(BaseModel):
+    token: str
+    expires_at: Optional[datetime] = None
 
 
 class DiscrepancyOut(BaseModel):

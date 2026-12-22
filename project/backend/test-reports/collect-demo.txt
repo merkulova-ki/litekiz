@@ -1,0 +1,55 @@
+Проверка модуля сбора данных по сети: эмулятор API и сервис запущены отдельными процессами
+Коммит: 2f6385a765b0e83817558f2245b9c6a77ba2df05
+$ python scripts/collect_demo.py
+
+13:41:08 эмулятор: http://127.0.0.1:8090, сервис: http://127.0.0.1:8000, база: /tmp/litekiz-demo-7n59_urw/demo.db
+13:41:08 кабинет 1, ключи: {'wb': 1, 'ozon': 2, 'gismt': 3}
+13:41:09 агент подписи: код 0; 2026-12-22 13:41:09,138 токен ГИС МТ обновлён, действует до 22.12.2026 20:41 UTC
+13:41:09 выгрузка 1
+13:42:14   wb: ok, 65039 мс
+13:42:14     cards: {'created': 20, 'updated': 0}
+13:42:14     stocks: {'rows': 38, 'unknown_items': 0, 'zero_filled': 0}
+13:42:14     returns: {'created': 0, 'updated': 0, 'unknown_items': 0, 'with_codes': 0}
+13:42:14     requests: 7
+13:42:14     retries: 1
+13:42:14   ozon: ok, 20 мс
+13:42:14     products: {'created': 19, 'updated': 0}
+13:42:14     stocks: {'rows': 37, 'unknown_items': 0, 'zero_filled': 0}
+13:42:14     returns: {'created': 0, 'updated': 0, 'unknown_items': 0, 'with_codes': 0}
+13:42:14     requests: 4
+13:42:14     retries: 0
+13:42:14   gismt: ok, 170 мс
+13:42:14     codes: {'created': 651, 'changed': 0, 'reintroduced': 0, 'unknown_status': 0}
+13:42:14     batches: 1
+13:42:14     limit_reached: 0
+13:42:14     requests: 2
+13:42:14     retries: 1
+13:42:14   сопоставление: {'by_barcode': 32, 'by_offer_code': 4, 'created': 18, 'ambiguous': 0, 'invalid_barcode': 2, 'left_unmatched': 3}
+13:42:14   сверка: {'products_checked': 18, 'discrepancies_found': 2, 'discrepancies_closed': 0, 'products_without_stock_data': 0, 'products_with_partial_codes': 0, 'total_amount': 63.44, 'as_of': '2026-12-22T10:42:14', 'duration_ms': 12}
+13:42:14 себестоимость из файла: {'updated': 18, 'not_found': 0, 'bad_rows': 0}
+13:42:14 в эмуляторе прошли продажи, возвраты и повторный ввод кодов
+13:42:14 выгрузка 2
+13:43:19   wb: ok, 65033 мс
+13:43:19     cards: {'created': 0, 'updated': 20}
+13:43:19     stocks: {'rows': 38, 'unknown_items': 0, 'zero_filled': 0}
+13:43:19     returns: {'created': 6, 'updated': 0, 'unknown_items': 0, 'with_codes': 6}
+13:43:19     requests: 7
+13:43:19     retries: 1
+13:43:19   ozon: ok, 20 мс
+13:43:19     products: {'created': 0, 'updated': 19}
+13:43:19     stocks: {'rows': 37, 'unknown_items': 0, 'zero_filled': 0}
+13:43:19     returns: {'created': 6, 'updated': 0, 'unknown_items': 0, 'with_codes': 0}
+13:43:19     requests: 4
+13:43:19     retries: 0
+13:43:19   gismt: ok, 86 мс
+13:43:19     codes: {'created': 0, 'changed': 47, 'reintroduced': 5, 'unknown_status': 0}
+13:43:19     batches: 1
+13:43:19     limit_reached: 0
+13:43:19     requests: 1
+13:43:19     retries: 0
+13:43:19   сопоставление: {'by_barcode': 0, 'by_offer_code': 0, 'created': 0, 'ambiguous': 0, 'invalid_barcode': 2, 'left_unmatched': 3}
+13:43:19   сверка: {'products_checked': 18, 'discrepancies_found': 10, 'discrepancies_closed': 0, 'products_without_stock_data': 0, 'products_with_partial_codes': 0, 'total_amount': 22364.13, 'as_of': '2026-12-22T10:43:19', 'duration_ms': 11}
+13:43:19 заложено в эмуляторе: {'CODE_WITHOUT_STOCK': 2, 'STOCK_WITHOUT_CODE': 2, 'FROZEN_CODES': 2, 'RETURN_NOT_REINTRODUCED': 4}, сумма 22364.13 руб.
+13:43:19 найдено сервисом: 10 расхождений, сумма под риском 22364.13 руб.
+13:43:19 запросов к эмулятору: 27, из них отклонено с кодом 429: 3
+13:43:19 результат совпадает с заложенным

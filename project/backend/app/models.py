@@ -21,6 +21,7 @@ class CisStatus(str, Enum):
     applied = "APPLIED"
     introduced = "INTRODUCED"
     retired = "RETIRED"
+    written_off = "WRITTEN_OFF"
 
 
 class DiscrepancyType(str, Enum):
@@ -55,6 +56,8 @@ class Credential(SQLModel, table=True):
     last_check_at: Optional[datetime] = None
     last_check_ok: Optional[bool] = None
     last_check_message: str = ""
+    token_encrypted: str = ""
+    token_expires_at: Optional[datetime] = None
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -65,7 +68,25 @@ class Product(SQLModel, table=True):
     name: str
     product_group: str = ""
     cost_price: float = 0.0
+    cost_source: str = "assumed"
     created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ProductGtin(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: int = Field(foreign_key="account.id", index=True)
+    product_id: int = Field(foreign_key="product.id", index=True)
+    gtin: str = Field(index=True)
+
+
+ALL_GTINS = "*"
+
+
+class GtinLimit(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    account_id: int = Field(foreign_key="account.id", index=True)
+    gtin: str = Field(index=True)
+    noted_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class PlatformItem(SQLModel, table=True):
@@ -75,10 +96,12 @@ class PlatformItem(SQLModel, table=True):
     external_id: str
     offer_code: str
     barcode: str = Field(index=True)
+    extra_barcodes: str = ""
     name: str
     price: float = 0.0
     product_id: Optional[int] = Field(default=None, foreign_key="product.id", index=True)
     match_source: str = ""
+    match_note: str = ""
     synced_at: datetime = Field(default_factory=datetime.utcnow)
 
 
@@ -102,6 +125,7 @@ class OrderRow(SQLModel, table=True):
     qty: int = 1
     price: float = 0.0
     is_return: bool = False
+    cis: str = Field(default="", index=True)
     happened_at: datetime = Field(default_factory=datetime.utcnow, index=True)
 
 
@@ -112,6 +136,7 @@ class Cis(SQLModel, table=True):
     gtin: str = Field(index=True)
     status: CisStatus
     status_changed_at: datetime = Field(default_factory=datetime.utcnow)
+    reintroduced_at: Optional[datetime] = None
     synced_at: datetime = Field(default_factory=datetime.utcnow)
 
 

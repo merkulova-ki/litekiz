@@ -1,0 +1,18 @@
+Проверка на объёме тарифа «Профи» с файлом SQLite и с PostgreSQL 16
+Коммит: 2f6385a765b0e83817558f2245b9c6a77ba2df05
+
+$ python scripts/profi_volume.py --database-url sqlite:///profi.db
+база: sqlite, кодов: 221623, в обороте: 201360
+сбор 1: 21.9 с (wb ok 593 мс, ozon ok 523 мс, gismt ok 20764 мс); пачек GTIN: 26
+сопоставление: 5.9 с, {'by_barcode': 3200, 'by_offer_code': 400, 'created': 1800, 'ambiguous': 0, 'invalid_barcode': 2, 'left_unmatched': 3}
+сбор 2: 12.3 с (wb ok 533 мс, ozon ok 496 мс, gismt ok 11243 мс); пачек GTIN: 28
+сверка: 2487 мс, товаров: 1800, расхождений: 1000, сумма: 2031407.89 руб.
+результат совпадает с заложенным
+
+$ python scripts/profi_volume.py --database-url postgresql+psycopg://...
+база: postgresql+psycopg, кодов: 221623, в обороте: 201360
+сбор 1: 33.0 с (wb ok 837 мс, ozon ok 893 мс, gismt ok 31268 мс); пачек GTIN: 26
+сопоставление: 6.7 с, {'by_barcode': 3200, 'by_offer_code': 400, 'created': 1800, 'ambiguous': 0, 'invalid_barcode': 2, 'left_unmatched': 3}
+сбор 2: 10.4 с (wb ok 690 мс, ozon ok 760 мс, gismt ok 8940 мс); пачек GTIN: 28
+сверка: 1882 мс, товаров: 1800, расхождений: 1000, сумма: 2031407.89 руб.
+результат совпадает с заложенным
