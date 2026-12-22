@@ -1,16 +1,18 @@
-from datetime import date, datetime
+import hmac
+from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlmodel import Session, select
 
-from ..crypto import encrypt, hint
+from ..crypto import decrypt, encrypt, hint
 from ..db import get_session
 from ..models import Credential, CredentialKind, SyncRun
-from ..schemas import CredentialIn, CredentialOut
+from ..schemas import CredentialIn, CredentialOut, TokenIn
 
 router = APIRouter(prefix="/api/credentials", tags=["credentials"])
 
 WARN_DAYS = 14
+GISMT_TOKEN_HOURS = 10
 
 
 def to_out(cred: Credential) -> CredentialOut:
@@ -25,6 +27,7 @@ def to_out(cred: Credential) -> CredentialOut:
         last_check_at=cred.last_check_at,
         last_check_ok=cred.last_check_ok,
         last_check_message=cred.last_check_message,
+        token_expires_at=cred.token_expires_at,
     )
 
 
@@ -80,11 +83,50 @@ def check_credential(credential_id: int, session: Session = Depends(get_session)
     return to_out(cred)
 
 
+@router.post("/{credential_id}/token", response_model=CredentialOut)
+def push_token(
+    credential_id: int,
+    payload: TokenIn,
+    x_agent_key: str = Header(default=""),
+    session: Session = Depends(get_session),
+):
+    cred = session.get(Credential, credential_id)
+    if cred is None or cred.kind != CredentialKind.gismt:
+        raise HTTPException(404, "Ключ ГИС МТ не найден")
+    if not x_agent_key or not hmac.compare_digest(x_agent_key, decrypt(cred.secret_encrypted)):
+        raise HTTPException(403, "Ключ агента не совпадает")
+    if not payload.token.strip():
+        raise HTTPException(400, "Пустой токен")
+    now = datetime.utcnow()
+    expires = payload.expires_at or now + timedelta(hours=GISMT_TOKEN_HOURS)
+    if expires.tzinfo is not None:
+        expires = expires.replace(tzinfo=None) - (expires.utcoffset() or timedelta(0))
+    if expires <= now:
+        raise HTTPException(400, "Срок действия токена уже истёк")
+    cred.token_encrypted = encrypt(payload.token)
+    cred.token_expires_at = expires
+    session.add(cred)
+    session.add(
+        SyncRun(
+            account_id=cred.account_id,
+            kind="gismt_token",
+            message=f"агент обновил токен, действует до {expires:%d.%m.%Y %H:%M} UTC",
+        )
+    )
+    session.commit()
+    session.refresh(cred)
+    return to_out(cred)
+
+
 def _offline_check(cred: Credential) -> tuple[bool, str]:
     if cred.expires_at and cred.expires_at < date.today():
         return False, "Срок действия ключа истёк — интеграция вернёт 401"
     if cred.expires_at and (cred.expires_at - date.today()).days <= WARN_DAYS:
         return True, f"Ключ действителен, но истекает через {(cred.expires_at - date.today()).days} дн."
+    if cred.kind == CredentialKind.gismt and cred.token_expires_at:
+        if cred.token_expires_at > datetime.utcnow():
+            return True, f"Токен от агента подписи действует до {cred.token_expires_at:%d.%m.%Y %H:%M} UTC"
+        return False, "Токен ГИС МТ истёк, агент подписи его не обновил"
     endpoints = {
         CredentialKind.wb: "GET /ping на хостах WB",
         CredentialKind.ozon: "POST /v1/roles",

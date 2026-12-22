@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 from .config import get_settings
 from .db import engine, init_db
-from .routers import accounts, catalog, credentials, dashboard, demo, reconciliation
+from .routers import accounts, catalog, collect, credentials, dashboard, demo, reconciliation
 
 logger = logging.getLogger("uvicorn.error")
 settings = get_settings()
@@ -51,7 +51,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for module in (accounts, credentials, catalog, reconciliation, dashboard, demo):
+for module in (accounts, credentials, catalog, collect, reconciliation, dashboard, demo):
     app.include_router(module.router)
 
 
